@@ -35,7 +35,7 @@ const allAccounts = config.accounts.map((a) => {
 // CLI
 // ============================================================
 const cliArgs = process.argv.slice(2);
-const CLI_MONTH = (() => { const i = cliArgs.indexOf('--month'); return i >= 0 ? cliArgs[i + 1] : null; })();
+const rawCliMonth = (() => { const i = cliArgs.indexOf('--month'); return i >= 0 ? cliArgs[i + 1] : null; })();
 const CLI_ACCOUNT = (() => { const i = cliArgs.indexOf('--account'); return i >= 0 ? cliArgs[i + 1] : null; })();
 const CLI_DRY_RUN = cliArgs.includes('--dry-run') || cliArgs.includes('--no-sheet'); // --no-sheet retained as alias
 const CLI_NO_XLSX = cliArgs.includes('--no-xlsx');
@@ -44,7 +44,32 @@ const CLI_NO_GMAIL = cliArgs.includes('--no-gmail');
 const CLI_HEADFUL = cliArgs.includes('--headful');
 const CLI_BRIEFING = cliArgs.includes('--briefing');
 const CLI_MONTHLY_CAPTURE = cliArgs.includes('--monthly-capture');
-const CLI_CAPTURE_MONTH = (() => { const i = cliArgs.indexOf('--capture-month'); return i >= 0 ? cliArgs[i + 1] : null; })();
+const rawCliCaptureMonth = (() => { const i = cliArgs.indexOf('--capture-month'); return i >= 0 ? cliArgs[i + 1] : null; })();
+
+// --month / --capture-month 은 YYYY-MM 으로 받는다. 월만 넘기면 조회 연도가 실행 시점
+// 연도로 밀려 연 경계에서 엉뚱한 해를 조회한다 (#24). README 의 레거시 `--month 02`
+// 형태는 현재 연도로 보정해 계속 받아준다.
+function normalizeYearMonthArg(flag, raw, { allowBareMonth }) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}$/.test(s)) {
+    const month = Number(s.slice(5));
+    if (month >= 1 && month <= 12) return s;
+  } else if (allowBareMonth && /^\d{1,2}$/.test(s)) {
+    const month = Number(s);
+    if (month >= 1 && month <= 12) {
+      const year = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' })).getFullYear();
+      const normalized = `${year}-${('0' + month).slice(-2)}`;
+      console.error(`  [cli] ${flag} ${s} → ${normalized} (연도 생략 → 현재 연도로 해석)`);
+      return normalized;
+    }
+  }
+  console.error(`ERROR: ${flag} must be YYYY-MM${allowBareMonth ? ' (or MM)' : ''}, got "${raw}"`);
+  process.exit(1);
+}
+
+const CLI_MONTH = normalizeYearMonthArg('--month', rawCliMonth, { allowBareMonth: true });
+const CLI_CAPTURE_MONTH = normalizeYearMonthArg('--capture-month', rawCliCaptureMonth, { allowBareMonth: false });
 
 const accounts = CLI_ACCOUNT
   ? allAccounts.filter(a => a.id === CLI_ACCOUNT || a.name === CLI_ACCOUNT)
@@ -106,7 +131,7 @@ async function monthlyCaptureMode() {
   const login = createLoginFlow(session, transkey, { loginUrl: LOGIN_URL });
   const history = createHistoryFetcher(session, login, {
     historyUrl: HISTORY_URL,
-    cliMonth: prevMonth, // override to previous month
+    targetYearMonth: prevYM, // 연·월을 함께 넘겨야 1/1 에 전년 12월을 조회한다
   });
   const captureStore = createCaptureStore(CAPTURES_DIR);
 
@@ -156,17 +181,17 @@ async function main() {
   const transkey = createTransKey(session);
   const login = createLoginFlow(session, transkey, { loginUrl: LOGIN_URL });
 
-  // Lock target month at process start to prevent midnight-boundary race (#15).
-  // 23:59 cron 처리 중 자정을 넘기는 account 의 fetch 에서 history.resolveDates() 가
-  // 새 currentMonth(='다음 달') 를 계산 → 빈 응답 → 현재 달 archive overwrite 되는 사고 차단.
+  // Lock the target year-month at process start to prevent midnight-boundary races (#15, #24).
+  // 23:59 cron 처리 중 자정을 넘기면 resolveDates() 가 새 월을, 12/31 에는 새 연도까지
+  // 계산 → 빈 응답 → 현재 달 archive 0원 overwrite. 연·월을 한 쌍으로 묶어 고정해야 막힌다.
   // CLI_MONTH (수동 재수집 등) 가 있으면 그걸 우선.
-  const lockedMonth = (() => {
+  const lockedYearMonth = (() => {
     const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
-    return ('0' + (d.getMonth() + 1)).slice(-2);
+    return `${d.getFullYear()}-${('0' + (d.getMonth() + 1)).slice(-2)}`;
   })();
   const history = createHistoryFetcher(session, login, {
     historyUrl: HISTORY_URL,
-    cliMonth: CLI_MONTH || lockedMonth,
+    targetYearMonth: CLI_MONTH || lockedYearMonth,
   });
 
   const results = [];
@@ -370,8 +395,8 @@ async function main() {
 
   // Output results
   if (CLI_MONTH || CLI_DRY_RUN) {
-    const month = CLI_MONTH || history.resolveDates().targetMonth;
-    console.log(`\n========== ${month}월 이용내역 ==========`);
+    const { yearMonth: outYM } = history.resolveDates();
+    console.log(`\n========== ${outYM} 이용내역 ==========`);
     for (const r of results) {
       console.log(`\n[${r.account.name}] 총 ${r.items.length}건, 합계: ${r.totalAmount.toLocaleString()}원`);
       for (const it of r.items) {
