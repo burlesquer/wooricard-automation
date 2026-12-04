@@ -5,6 +5,7 @@ const fs = require('fs');
 const { createXlsxStore } = require('./lib/xlsx');
 const { createSlackClient } = require('./lib/slack');
 const { createConfirmTracker, resolveAdminSlackId } = require('./lib/confirm');
+const { createArchiveExporter } = require('./lib/export');
 
 // File logging — appended to daemon.log (gitignored via *.log).
 // console.log/error 출력을 stdout 과 동시에 file 로 tee.
@@ -327,12 +328,19 @@ scheduleWithCatchup('*/5 * * * *', async () => {
 let confirmTracker = null;
 try {
   const slackClient = createSlackClient({ token: config.slackBotToken || process.env.SLACK_BOT_TOKEN });
+  // 전원 확인 시점에 그 달 확정본을 다운로드 폴더로 복사한다 (새로 생긴 다음 달 시트는 사본에서 제거).
+  const archiveExporter = createArchiveExporter({
+    sourcePath: path.resolve(__dirname, XLSX_CONFIG.path),
+    downloadsDir: config.archiveDir || null,
+  });
   confirmTracker = createConfirmTracker({
     stateDir: path.join(__dirname, 'state', 'confirm'),
     slack: slackClient,
     adminSlackId: resolveAdminSlackId(config),
+    onAllConfirmed: ({ yearMonth }) => archiveExporter.exportArchive({ capturedYearMonth: yearMonth }),
     options: config.confirm || {},
   });
+  console.log(`Archive dir:      ${archiveExporter.targetDir}  (전원 확인 시 확정본 복사)`);
 } catch (e) {
   console.error(`[${nowKst()}] ⚠️  confirm tracker 비활성 — ${e.message}`);
 }

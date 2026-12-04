@@ -9,6 +9,9 @@
     "test": "node wooricard-main.js --no-slack --dry-run",
     "test:dates": "node scripts/test-history-dates.js",
     "test:confirm": "node scripts/test-confirm.js",
+    "test:export": "node scripts/test-export.js",
+    "test:sheet": "node scripts/test-sheet-create.js",
+    "test:unit": "npm run test:dates && npm run test:confirm && npm run test:export && npm run test:sheet",
     "daemon": "node daemon.js",
     "daemon:now": "node daemon.js --run-now",
     "prepare": "git config commit.template .gitmessage 2>/dev/null || true"
