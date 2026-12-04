@@ -8,6 +8,7 @@
     "start": "node wooricard-main.js",
     "test": "node wooricard-main.js --no-slack --dry-run",
     "test:dates": "node scripts/test-history-dates.js",
+    "test:confirm": "node scripts/test-confirm.js",
     "daemon": "node daemon.js",
     "daemon:now": "node daemon.js --run-now",
     "prepare": "git config commit.template .gitmessage 2>/dev/null || true"

@@ -10,6 +10,7 @@ const { createCDPSession } = require('./lib/cdp');
 const { createTransKey } = require('./lib/transkey');
 const { createLoginFlow } = require('./lib/login');
 const { createHistoryFetcher } = require('./lib/history');
+const { createConfirmTracker, buildConfirmNotice, resolveAdminSlackId } = require('./lib/confirm');
 
 // ============================================================
 // Config — from config.json + .env (secrets)
@@ -21,6 +22,7 @@ const XLSX_CONFIG = config.xlsx || { path: './복리후생비.xlsx' };
 const XLSX_PATH = path.resolve(__dirname, XLSX_CONFIG.path);
 const STATE_DIR = path.join(__dirname, 'state');
 const CAPTURES_DIR = path.join(__dirname, 'captures');
+const CONFIRM_DIR = path.join(STATE_DIR, 'confirm');
 
 // Validate per-account password (must be set in config.json)
 const allAccounts = config.accounts.map((a) => {
@@ -44,6 +46,7 @@ const CLI_NO_GMAIL = cliArgs.includes('--no-gmail');
 const CLI_HEADFUL = cliArgs.includes('--headful');
 const CLI_BRIEFING = cliArgs.includes('--briefing');
 const CLI_MONTHLY_CAPTURE = cliArgs.includes('--monthly-capture');
+const CLI_CONFIRM_TICK = cliArgs.includes('--confirm-tick');
 const rawCliCaptureMonth = (() => { const i = cliArgs.indexOf('--capture-month'); return i >= 0 ? cliArgs[i + 1] : null; })();
 
 // --month / --capture-month 은 YYYY-MM 으로 받는다. 월만 넘기면 조회 연도가 실행 시점
@@ -91,6 +94,12 @@ try {
 }
 
 const stateStore = createStateStore(STATE_DIR);
+const confirmTracker = createConfirmTracker({
+  stateDir: CONFIRM_DIR,
+  slack: slackClient,
+  adminSlackId: resolveAdminSlackId(config),
+  options: config.confirm || {},
+});
 const xlsxStore = createXlsxStore(XLSX_PATH, { columns: XLSX_CONFIG.columns });
 const gmailClient = createGmailClient({
   user: (config.gmail && config.gmail.user) || null,
@@ -134,6 +143,7 @@ async function monthlyCaptureMode() {
     targetYearMonth: prevYM, // 연·월을 함께 넘겨야 1/1 에 전년 12월을 조회한다
   });
   const captureStore = createCaptureStore(CAPTURES_DIR);
+  const confirmTargets = [];
 
   for (const account of accounts) {
     console.error(`\n------- Capture: ${account.name} (${prevYM}) -------`);
@@ -147,12 +157,21 @@ async function monthlyCaptureMode() {
       console.error(`  Saved: ${savedPath}`);
 
       if (!CLI_NO_SLACK && account.slackId) {
-        const comment = `📸 ${prevYear}년 ${parseInt(prevMonth, 10)}월 법인카드 이용내역 최종 캡처`;
+        const comment = `📸 ${prevYear}년 ${parseInt(prevMonth, 10)}월 법인카드 이용내역 최종 캡처\n\n${buildConfirmNotice()}`;
         const res = await slackClient.uploadFile(account.slackId, savedPath, {
           title: `${prevYM} 이용내역`,
           initialComment: comment,
         });
-        console.error(`  Slack upload: ${res ? 'OK' : 'FAIL'}`);
+        console.error(`  Slack upload: ${res && res.ok ? 'OK' : 'FAIL'}`);
+        if (res && res.ok && res.ts) {
+          confirmTargets.push({
+            name: account.name,
+            slackId: account.slackId,
+            channel: res.channel,
+            ts: res.ts,
+            permalink: res.permalink,
+          });
+        }
       }
     } catch (e) {
       console.error(`  Capture failed for ${account.name}: ${e.message}`);
@@ -162,11 +181,29 @@ async function monthlyCaptureMode() {
     await session.sleep(2000);
   }
 
+  // 업로드가 모두 끝난 뒤 한 번에 기록 — 중간 상태를 daemon tick 이 읽어
+  // 일부 인원만으로 진행률을 계산하는 일이 없도록.
+  if (!CLI_NO_SLACK) {
+    await confirmTracker.recordCapture({
+      yearMonth: prevYM,
+      targets: confirmTargets,
+      expected: accounts.filter((a) => a.slackId).length,
+    });
+  }
+
   await session.close();
   console.error(`\n===== Monthly Capture Complete =====`);
 }
 
 async function main() {
+  // Confirm-tick mode: 리액션 폴링/독촉/마감만 수행. 브라우저를 띄우지 않는다.
+  // daemon 이 in-process 로 같은 tick 을 돌리므로 이 플래그는 수동 점검용.
+  if (CLI_CONFIRM_TICK) {
+    const summary = await confirmTracker.tick();
+    console.error(`===== Confirm tick: ${JSON.stringify(summary)} =====`);
+    return;
+  }
+
   // Monthly-capture mode runs standalone and exits.
   if (CLI_MONTHLY_CAPTURE) {
     return monthlyCaptureMode();
