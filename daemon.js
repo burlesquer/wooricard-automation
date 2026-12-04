@@ -3,6 +3,8 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { createXlsxStore } = require('./lib/xlsx');
+const { createSlackClient } = require('./lib/slack');
+const { createConfirmTracker, resolveAdminSlackId } = require('./lib/confirm');
 
 // File logging — appended to daemon.log (gitignored via *.log).
 // console.log/error 출력을 stdout 과 동시에 file 로 tee.
@@ -28,6 +30,7 @@ const MAIN_SCRIPT = path.join(__dirname, 'wooricard-main.js');
 const HOURLY_SCHEDULE = process.env.DAEMON_HOURLY_SCHEDULE || '59 * * * *'; // every hour at :59
 const BRIEFING_SCHEDULE = process.env.DAEMON_BRIEFING_SCHEDULE || '30 9 * * *'; // 09:30 daily (8:59 hourly 종료 후 28분 버퍼)
 const SHEET_CREATE_SCHEDULE = '20 0 1 * *'; // 00:20 on 1st of every month (넉넉한 버퍼)
+const CONFIRM_SCHEDULE = process.env.DAEMON_CONFIRM_SCHEDULE || '*/10 * * * *'; // 캡처본 ✅ 리액션 폴링
 const BRIEFING_HOUR = 9;
 const BRIEFING_MINUTE = 30;
 
@@ -200,6 +203,7 @@ console.log(`Briefing watchdog: 35 9 * * *  (09:35 catch-up if marker missing)`)
 console.log(`Wall-clock watcher: */5 * * * *  (long-delay cron 누락 대비 이중 안전망)`);
 console.log(`Monthly capture:  30 9 1 * *  (09:30 on 1st, independent cron)`);
 console.log(`Sheet create:     ${SHEET_CREATE_SCHEDULE}  (새 월 xlsx 시트)`);
+console.log(`Confirm tick:     ${CONFIRM_SCHEDULE}  (캡처본 ✅ 리액션 폴링 + 독촉 + 마감)`);
 console.log(`Timezone:         ${TZ}`);
 console.log(`Concurrency:      mutex — overlapping ticks are skipped`);
 console.log('Press Ctrl+C to stop.');
@@ -316,6 +320,65 @@ scheduleWithCatchup('*/5 * * * *', async () => {
     console.log(`[${nowKst()}] ✓ startup: briefing ${today} 이미 완료`);
   }
 })();
+
+// Confirm tracker — 월별 캡처본에 달린 ✅ 리액션 폴링 + 미확인자 독촉 + 마감 요약.
+// 웹훅 수신 서버가 없어 polling 이다 (감지 지연 최대 CONFIRM_SCHEDULE 주기).
+// 브라우저를 쓰지 않으므로 mutex 없이 in-process 로 돌린다 — Slack API 호출과 state JSON 뿐.
+let confirmTracker = null;
+try {
+  const slackClient = createSlackClient({ token: config.slackBotToken || process.env.SLACK_BOT_TOKEN });
+  confirmTracker = createConfirmTracker({
+    stateDir: path.join(__dirname, 'state', 'confirm'),
+    slack: slackClient,
+    adminSlackId: resolveAdminSlackId(config),
+    options: config.confirm || {},
+  });
+} catch (e) {
+  console.error(`[${nowKst()}] ⚠️  confirm tracker 비활성 — ${e.message}`);
+}
+
+// 같은 tick 이 겹쳐 돌면 state read-modify-write 가 경합하므로 in-flight 플래그로 직렬화.
+let confirmTickRunning = false;
+// Slack 응답이 영구히 안 오면 플래그가 서버린 채 모든 tick 이 skip 되므로 상한을 둔다.
+// 멈춘 tick 이 들고 있는 state 락은 TTL(10분) 후 다음 tick 이 회수한다.
+const CONFIRM_TICK_TIMEOUT_MS = 5 * 60 * 1000;
+async function runConfirmTick(trigger) {
+  if (!confirmTracker) return;
+  if (confirmTickRunning) {
+    console.log(`[${nowKst()}] ⏭️  confirm tick 진행 중 — skip (trigger=${trigger})`);
+    return;
+  }
+  // 캡처 자식 프로세스가 돌고 있으면(= mutex 점유) 그 프로세스가 곧 state 를 갱신한다.
+  // 그 사이 tick 이 읽어 쓰면 lost update 가 되므로 비켜준다 — 10분 뒤 다시 돈다.
+  if (running) {
+    console.log(`[${nowKst()}] ⏭️  브라우저 작업 진행 중 — confirm tick 양보 (trigger=${trigger})`);
+    return;
+  }
+  confirmTickRunning = true;
+  let timer;
+  try {
+    const summary = await Promise.race([
+      confirmTracker.tick(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`confirm tick timeout (${CONFIRM_TICK_TIMEOUT_MS / 1000}s)`)), CONFIRM_TICK_TIMEOUT_MS);
+      }),
+    ]);
+    if (summary.checked > 0 && (summary.newlyConfirmed || summary.adminNotices || summary.remindersSent || summary.closed)) {
+      console.log(`[${nowKst()}] 🔖 confirm tick: ${JSON.stringify(summary)} (trigger=${trigger})`);
+    }
+  } catch (e) {
+    console.error(`[${nowKst()}] confirm tick error:`, e.message);
+  } finally {
+    clearTimeout(timer);
+    confirmTickRunning = false;
+  }
+}
+
+scheduleWithCatchup(CONFIRM_SCHEDULE, () => runConfirmTick('cron'), 'confirm-tick');
+
+// Startup catch-up — daemon 재시작으로 독촉/마감 tick 을 놓쳤어도 즉시 복구.
+// state 기록 기반 idempotent 라 곧이어 cron 이 fire 해도 중복 발송 없음.
+runConfirmTick('startup');
 
 // Startup catch-up (capture) — daemon restart 시 이번 달 capture marker 없고 1일 09:30 이후면 즉시 trigger.
 // briefing 과 동일 패턴: idempotent marker 검사로 cron 중복 발화 안전.
