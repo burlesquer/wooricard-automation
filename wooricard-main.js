@@ -11,6 +11,7 @@ const { createTransKey } = require('./lib/transkey');
 const { createLoginFlow } = require('./lib/login');
 const { createHistoryFetcher } = require('./lib/history');
 const { createConfirmTracker, buildConfirmNotice, resolveAdminSlackId } = require('./lib/confirm');
+const { createArchiveExporter } = require('./lib/export');
 
 // ============================================================
 // Config — from config.json + .env (secrets)
@@ -94,10 +95,15 @@ try {
 }
 
 const stateStore = createStateStore(STATE_DIR);
+const archiveExporter = createArchiveExporter({
+  sourcePath: XLSX_PATH,
+  downloadsDir: config.archiveDir || null,
+});
 const confirmTracker = createConfirmTracker({
   stateDir: CONFIRM_DIR,
   slack: slackClient,
   adminSlackId: resolveAdminSlackId(config),
+  onAllConfirmed: ({ yearMonth }) => archiveExporter.exportArchive({ capturedYearMonth: yearMonth }),
   options: config.confirm || {},
 });
 const xlsxStore = createXlsxStore(XLSX_PATH, { columns: XLSX_CONFIG.columns });
