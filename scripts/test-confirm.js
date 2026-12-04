@@ -396,6 +396,79 @@ const reminderDates = (tracker, slackId) =>
     check('전원 추적되면 경고 없음', () => assert.strictEqual(slack.to(ADMIN).length, 0));
   }
 
+  console.log('아카이브 훅 (전원 확인 시 확정본 복사)');
+  {
+    const calls = [];
+    const slack = makeSlack();
+    const tracker = createConfirmTracker({
+      stateDir: tmpDir(), slack, adminSlackId: ADMIN,
+      onAllConfirmed: async ({ yearMonth }) => { calls.push(yearMonth); return { ok: true, path: '/dl/2026년_12월_복리후생비.xlsx' }; },
+    });
+    await tracker.recordCapture({ yearMonth: '2026-12', targets: TARGETS, now: new Date(2027, 0, 1, 9, 30) });
+    for (const u of ['U_ADMIN', 'U_MIN', 'U_DONG']) slack.react(u);
+    await tracker.tick(at(1, 10));
+    check('전원 확인되면 아카이브 훅을 캡처한 달로 1회 호출', () => {
+      assert.deepStrictEqual(calls, ['2026-12']);
+    });
+    check('아카이브 경로를 상태에 기록하고 종료', () => {
+      const st = tracker.load('2026-12');
+      assert.ok(st.archivedAt);
+      assert.strictEqual(st.archivePath, '/dl/2026년_12월_복리후생비.xlsx');
+      assert.ok(st.closedAt);
+    });
+    await tracker.tick(at(1, 11));
+    check('종료 후에는 훅을 다시 호출하지 않음', () => assert.strictEqual(calls.length, 1));
+  }
+  {
+    let fail = true;
+    const calls = [];
+    const slack = makeSlack();
+    const tracker = createConfirmTracker({
+      stateDir: tmpDir(), slack, adminSlackId: ADMIN,
+      onAllConfirmed: async ({ yearMonth }) => {
+        calls.push(yearMonth);
+        if (fail) throw new Error('다운로드 폴더 쓰기 실패');
+        return { ok: true, path: '/dl/ok.xlsx' };
+      },
+    });
+    await tracker.recordCapture({ yearMonth: '2026-12', targets: TARGETS, now: new Date(2027, 0, 1, 9, 30) });
+    for (const u of ['U_ADMIN', 'U_MIN', 'U_DONG']) slack.react(u);
+    await tracker.tick(at(1, 10));
+    check('아카이브가 실패하면 추적을 닫지 않음', () => {
+      const st = tracker.load('2026-12');
+      assert.strictEqual(st.closedAt, null);
+      assert.ok(!st.archivedAt);
+    });
+    fail = false;
+    await tracker.tick(at(1, 11));
+    check('다음 tick 이 아카이브를 재시도하고 종료', () => {
+      assert.strictEqual(calls.length, 2);
+      const st = tracker.load('2026-12');
+      assert.ok(st.archivedAt && st.closedAt);
+    });
+  }
+  {
+    const slack = makeSlack();
+    const tracker = createConfirmTracker({
+      stateDir: tmpDir(), slack, adminSlackId: ADMIN,
+      onAllConfirmed: async () => ({ ok: false }),
+    });
+    await tracker.recordCapture({ yearMonth: '2026-12', targets: TARGETS, now: new Date(2027, 0, 1, 9, 30) });
+    for (const u of ['U_ADMIN', 'U_MIN', 'U_DONG']) slack.react(u);
+    await tracker.tick(at(1, 10));
+    check('훅이 ok:false 를 주면 닫지 않음', () => assert.strictEqual(tracker.load('2026-12').closedAt, null));
+    slack.clear();
+    await tracker.tick(at(4 + GRACE_DAYS, 9, 30));
+    check('유예 초과 시 무엇이 안 끝났는지 관리자에게 통보', () => {
+      const st = tracker.load('2026-12');
+      assert.ok(st.closedAt && st.abandoned);
+      const m = slack.to(ADMIN);
+      assert.strictEqual(m.length, 1);
+      assert.ok(m[0].msg.includes('미완료 상태로 종료'));
+      assert.ok(m[0].msg.includes('아카이브 사본 생성'));
+    });
+  }
+
   console.log('관리자 해석');
   check('config.adminSlackId 우선', () => assert.strictEqual(
     resolveAdminSlackId({ adminSlackId: 'U_SET', accounts: [{ name: '박성준', slackId: 'U_A' }] }), 'U_SET'));
