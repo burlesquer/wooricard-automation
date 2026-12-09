@@ -14,7 +14,7 @@ const {
 const ADMIN = 'U_ADMIN';
 const TARGETS = [
   { name: '박성준', slackId: 'U_ADMIN', channel: 'D1', ts: '100.1', permalink: 'https://slack/1' },
-  { name: '김민혁', slackId: 'U_MIN', channel: 'D2', ts: '200.2', permalink: 'https://slack/2' },
+  { name: '홍길동', slackId: 'U_MIN', channel: 'D2', ts: '200.2', permalink: 'https://slack/2' },
   { name: '임동건', slackId: 'U_DONG', channel: 'D3', ts: '300.3', permalink: 'https://slack/3' },
 ];
 const TS_OF = { U_ADMIN: '100.1', U_MIN: '200.2', U_DONG: '300.3' };
@@ -92,7 +92,7 @@ const reminderDates = (tracker, slackId) =>
       assert.strictEqual(m.length, 1);
       assert.ok(m[0].msg.includes('임동건님이 확인했습니다'));
       assert.ok(m[0].msg.includes('1/3명 확인'));
-      assert.ok(m[0].msg.includes('미확인: 박성준, 김민혁'));
+      assert.ok(m[0].msg.includes('미확인: 박성준, 홍길동'));
     });
     await tracker.tick(at(1, 11));
     check('같은 체크를 재감지해도 알림 중복 없음', () => assert.strictEqual(slack.to(ADMIN).length, 1));
@@ -149,7 +149,7 @@ const reminderDates = (tracker, slackId) =>
       const m = slack.to(ADMIN);
       assert.strictEqual(m.length, 1);
       assert.ok(m[0].msg.includes('확인 마감') && m[0].msg.includes('0/3명'));
-      assert.ok(m[0].msg.includes('미확인: 박성준, 김민혁, 임동건'));
+      assert.ok(m[0].msg.includes('미확인: 박성준, 홍길동, 임동건'));
     });
     check('윈도우 밖에서는 독촉 안 보냄', () => assert.strictEqual(slack.to('U_MIN').length, 0));
     await tracker.tick(at(5, 9, 30));
@@ -473,9 +473,9 @@ const reminderDates = (tracker, slackId) =>
   check('config.adminSlackId 우선', () => assert.strictEqual(
     resolveAdminSlackId({ adminSlackId: 'U_SET', accounts: [{ name: '박성준', slackId: 'U_A' }] }), 'U_SET'));
   check('없으면 박성준 계정', () => assert.strictEqual(
-    resolveAdminSlackId({ accounts: [{ name: '김민혁', slackId: 'U_B' }, { name: '박성준', slackId: 'U_A' }] }), 'U_A'));
+    resolveAdminSlackId({ accounts: [{ name: '홍길동', slackId: 'U_B' }, { name: '박성준', slackId: 'U_A' }] }), 'U_A'));
   check('박성준도 없으면 첫 계정', () => assert.strictEqual(
-    resolveAdminSlackId({ accounts: [{ name: '김민혁', slackId: 'U_B' }] }), 'U_B'));
+    resolveAdminSlackId({ accounts: [{ name: '홍길동', slackId: 'U_B' }] }), 'U_B'));
 
   console.log(`\n${pass} passed${process.exitCode ? ', FAILURES above' : ''}`);
 })();
