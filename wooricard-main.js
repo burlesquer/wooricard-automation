@@ -238,6 +238,8 @@ async function main() {
   });
 
   const results = [];
+  // xlsx 쓰기는 사람별로 하지 않고 여기 모아 수집이 끝난 뒤 한 번에 쓴다 (lib/xlsx.js 참고).
+  const pendingXlsx = [];
   const { yearMonth } = history.resolveDates();
 
   // Safety net: ensure current month sheet exists in xlsx (creates from prev month if missing)
@@ -353,14 +355,14 @@ async function main() {
           })),
         });
 
-        // Write usage (J column) to xlsx
+        // 사용금액(J열) 은 여기서 쓰지 않고 적어만 둔다. 실제 기록은 수집이 전부
+        // 끝난 뒤 한 번에 한다 — 사람마다 워크북을 통째로 저장하지 않기 위해서다.
+        // state/ 는 위에서 이미 저장했으므로, 도중에 죽어도 장부는 state 로 복구할 수 있다.
         if (CLI_NO_XLSX) {
           console.error(`  (xlsx write skipped — --no-xlsx)`);
-        } else if (account.sheetRow) {
-          const ok = await xlsxStore.writeUsage(account.sheetRow, yearMonth, parsed.totalAmount);
-          console.error(`  xlsx J${account.sheetRow} ← ${parsed.totalAmount.toLocaleString()}원 (${ok ? 'OK' : 'FAIL'})`);
         } else {
-          console.error(`  (xlsx write skipped — no 'row' configured for ${account.name})`);
+          pendingXlsx.push({ name: account.name, sheetRow: account.sheetRow, amount: parsed.totalAmount });
+          console.error(`  xlsx 기록 예약: J${account.sheetRow || '?'} ← ${parsed.totalAmount.toLocaleString()}원`);
         }
       } else {
         console.error(`  (archive save + xlsx write skipped — --dry-run)`);
@@ -383,6 +385,23 @@ async function main() {
   }
 
   await session.close();
+
+  // 모아둔 사용금액을 한 번에 기록한다 (저장 1회). 실패해도 state/ 에 원본이 남아 있다.
+  if (!CLI_DRY_RUN && !CLI_NO_XLSX && pendingXlsx.length > 0) {
+    const res = await xlsxStore.writeUsageBatch(pendingXlsx, yearMonth);
+    const detail = pendingXlsx
+      .filter((e) => e.sheetRow)
+      .map((e) => `J${e.sheetRow}=${e.amount.toLocaleString()}`)
+      .join(', ');
+    console.error(`
+[xlsx] ${res.written}/${pendingXlsx.length}명 기록 (저장 1회): ${detail}`);
+    if (res.failed.length) {
+      for (const f of res.failed) {
+        console.error(`  [xlsx] 실패 ${f.name || '?'} (J${f.sheetRow}): ${f.reason}`);
+      }
+      console.error('  [xlsx] state/ 에 수집 원본이 남아 있으니 장부는 다시 기록할 수 있습니다.');
+    }
+  }
 
   // Per-account Slack DMs only — no admin summary
   if (!CLI_NO_SLACK) {
