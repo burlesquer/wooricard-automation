@@ -11,10 +11,12 @@
     "test:confirm": "node scripts/test-confirm.js",
     "test:export": "node scripts/test-export.js",
     "test:sheet": "node scripts/test-sheet-create.js",
-    "test:unit": "npm run test:dates && npm run test:confirm && npm run test:export && npm run test:sheet",
+    "test:unit": "npm run test:slack && npm run test:xlsx && npm run test:dates && npm run test:confirm && npm run test:export && npm run test:sheet",
     "daemon": "node daemon.js",
     "daemon:now": "node daemon.js --run-now",
-    "prepare": "git config commit.template .gitmessage 2>/dev/null || true"
+    "prepare": "git config commit.template .gitmessage 2>/dev/null || true",
+    "test:slack": "node scripts/test-slack-guard.js",
+    "test:xlsx": "node scripts/test-xlsx-batch.js"
   },
   "dependencies": {
     "@slack/web-api": "^7.3.4",
