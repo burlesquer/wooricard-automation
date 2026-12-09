@@ -9,3 +9,9 @@ captures/
 .idea/
 .DS_Store
 *.bak
+
+# 데스크탑 빌드 산출물 (수백 MB)
+desktop/dist*/
+# 콘솔 접속 설정 — 토큰이 들어 있다
+connection.json
+.devdata/
